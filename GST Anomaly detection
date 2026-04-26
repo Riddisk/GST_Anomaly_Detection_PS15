@@ -1,0 +1,71 @@
+import pandas as pd
+import numpy as np
+from sklearn.ensemble import IsolationForest
+from sklearn.preprocessing import StandardScaler
+from fuzzywuzzy import process # For Entity Resolution
+
+# 1. SIMULATED ENTITY RESOLUTION (Data Enrichment)
+def resolve_entities(gst_df, energy_df):
+    """
+    Simulates matching GSTIN to TANGEDCO accounts via fuzzy name matching
+    [span_1](start_span)[span_2](start_span)[span_3](start_span)Addressing[span_1](end_span)[span_2](end_span)[span_3](end_span)
+    """
+    matches = []
+    for name in gst_df['business_name']:
+        # Match GST name against Utility database names
+        match, score, _ = process.extractOne(name, energy_df['utility_name'])
+        matches.append(match if score > 85 else None)
+    gst_df['matched_utility_account'] = matches
+    return gst_df
+
+# 2. ANOMALY DETECTION ENGINE
+class GSTAnomalyDetector:
+    def __init__(self):
+        self.scaler = StandardScaler()
+        self.model = IsolationForest(contamination=0.05, random_state=42)
+
+    def engineer_features(self, df):
+        """
+        [span_4](start_span)[span_5](start_span)Creates operational-to-turnover ratios[span_4](end_span)[span_5](end_span)
+        """
+        # Energy Intensity: kWh per Rupee of Turnover
+        df['energy_intensity'] = df['monthly_kwh'] / (df['declared_turnover'] + 1)
+        # Labor Intensity: Employees per Million Turnover
+        df['labor_intensity'] = df['epfo_count'] / (df['declared_turnover'] / 1e6 + 1)
+        return df
+
+    def train_stratified_model(self, df, industry_code):
+        """
+        [span_6](start_span)[span_7](start_span)Calibrates model for specific industry (e.g., Textile vs Foundry)[span_6](end_span)[span_7](end_span)
+        """
+        industry_data = df[df['nic_code'] == industry_code].copy()
+        features = ['energy_intensity', 'labor_intensity', 'eway_bill_count']
+        
+        X = self.scaler.fit_transform(industry_data[features])
+        self.model.fit(X)
+        
+        # -1 for anomaly, 1 for normal
+        industry_data['anomaly_score'] = self.model.decision_function(X)
+        industry_data['is_anomaly'] = self.model.predict(X)
+        return industry_data
+
+# 3. EXECUTION FLOW
+# Mock Data Creation
+data = {
+    'gstin': ['33AAAA', '33BBBB', '33CCCC'],
+    'business_name': ['Erode Weaving Mills', 'Chennai Tech Solutions', 'Salem Steel Foundry'],
+    'nic_code': ['1311', '6201', '2410'], # Textile, IT, Steel
+    'declared_turnover': [5000000, 50000000, 10000000],
+    'monthly_kwh': [15000, 2000, 85000], # Steel/Weaving should be high
+    'epfo_count': [50, 200, 120],
+    'eway_bill_count': [45, 2, 90]
+}
+df = pd.DataFrame(data)
+
+detector = GSTAnomalyDetector()
+df = detector.engineer_features(df)
+# Flagging a Textile unit (1311) where energy use is too high for declared 50L turnover
+results = detector.train_stratified_model(df, '1311')
+
+print("High Risk Audit List:")
+print(results[results['is_anomaly'] == -1][['business_name', 'anomaly_score']])
